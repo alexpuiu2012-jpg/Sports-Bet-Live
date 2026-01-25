@@ -1,0 +1,37 @@
+import type { BetSelection } from "@shared/schema";
+
+export function americanToDecimal(odds: number): number {
+  if (odds > 0) {
+    return (odds / 100) + 1;
+  }
+  return (100 / Math.abs(odds)) + 1;
+}
+
+export function calculatePayout(stake: number, odds: number): number {
+  const decimal = americanToDecimal(odds);
+  return stake * decimal;
+}
+
+export function calculateParlayOdds(selections: BetSelection[]): number {
+  if (selections.length === 0) return 0;
+  
+  const totalDecimal = selections.reduce((acc, sel) => {
+    return acc * americanToDecimal(sel.odds);
+  }, 1);
+  
+  // Convert back to American odds
+  if (totalDecimal >= 2) {
+    return Math.round((totalDecimal - 1) * 100);
+  }
+  return Math.round(-100 / (totalDecimal - 1));
+}
+
+export function calculateParlayPayout(stake: number, selections: BetSelection[]): number {
+  if (selections.length === 0 || stake <= 0) return 0;
+  
+  const totalDecimal = selections.reduce((acc, sel) => {
+    return acc * americanToDecimal(sel.odds);
+  }, 1);
+  
+  return stake * totalDecimal;
+}
