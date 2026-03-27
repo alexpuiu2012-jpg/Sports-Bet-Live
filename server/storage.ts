@@ -8,46 +8,76 @@ import type {
   Sport,
   GameStatus,
   BetStatus,
-  BetSelection
+  BetSelection,
+  User,
 } from "@shared/schema";
 import { randomUUID } from "crypto";
 import { calculateParlayOdds, calculateParlayPayout, calculatePayout } from "./betting-utils";
 
 export interface IStorage {
+  // Users
+  createUser(username: string, passwordHash: string): Promise<User>;
+  getUserByUsername(username: string): Promise<User | undefined>;
+  getUserById(id: string): Promise<User | undefined>;
+
   // Games
   getGames(sport?: Sport, status?: GameStatus): Promise<Game[]>;
   getGame(id: string): Promise<Game | undefined>;
   updateGame(id: string, updates: Partial<Game>): Promise<Game | undefined>;
   
-  // Bets
-  getBets(): Promise<Bet[]>;
+  // Bets (per-user)
+  getBets(userId: string): Promise<Bet[]>;
   getBet(id: string): Promise<Bet | undefined>;
-  createBet(bet: InsertBet): Promise<Bet>;
+  createBet(userId: string, bet: InsertBet): Promise<Bet>;
   updateBetStatus(id: string, status: BetStatus): Promise<Bet | undefined>;
   
-  // Parlays
-  getParlays(): Promise<Parlay[]>;
+  // Parlays (per-user)
+  getParlays(userId: string): Promise<Parlay[]>;
   getParlay(id: string): Promise<Parlay | undefined>;
-  createParlay(parlay: InsertParlay): Promise<Parlay>;
+  createParlay(userId: string, parlay: InsertParlay): Promise<Parlay>;
   updateParlayStatus(id: string, status: BetStatus): Promise<Parlay | undefined>;
   
-  // Balance
-  getBalance(): Promise<UserBalance>;
-  updateBalance(amount: number): Promise<UserBalance>;
+  // Balance (per-user)
+  getBalance(userId: string): Promise<UserBalance>;
+  updateBalance(userId: string, amount: number): Promise<UserBalance>;
 }
 
 export class MemStorage implements IStorage {
+  private users: Map<string, User>;
   private games: Map<string, Game>;
   private bets: Map<string, Bet>;
   private parlays: Map<string, Parlay>;
-  private balance: number = 1000;
-  private pendingBets: number = 0;
+  private balances: Map<string, number>;
+  private pendingBetsMap: Map<string, number>;
 
   constructor() {
+    this.users = new Map();
     this.games = new Map();
     this.bets = new Map();
     this.parlays = new Map();
+    this.balances = new Map();
+    this.pendingBetsMap = new Map();
     this.initializeGames();
+  }
+
+  // Users
+  async createUser(username: string, passwordHash: string): Promise<User> {
+    const id = randomUUID();
+    const user: User = { id, username, passwordHash };
+    this.users.set(id, user);
+    this.balances.set(id, 1000);
+    this.pendingBetsMap.set(id, 0);
+    return user;
+  }
+
+  async getUserByUsername(username: string): Promise<User | undefined> {
+    return Array.from(this.users.values()).find(
+      (u) => u.username.toLowerCase() === username.toLowerCase()
+    );
+  }
+
+  async getUserById(id: string): Promise<User | undefined> {
+    return this.users.get(id);
   }
 
   private initializeGames() {
@@ -305,7 +335,6 @@ export class MemStorage implements IStorage {
       games = games.filter((g) => g.status === status);
     }
     
-    // Sort: live first, then by start time
     games.sort((a, b) => {
       if (a.status === "live" && b.status !== "live") return -1;
       if (a.status !== "live" && b.status === "live") return 1;
@@ -328,23 +357,24 @@ export class MemStorage implements IStorage {
     return updatedGame;
   }
 
-  async getBets(): Promise<Bet[]> {
-    return Array.from(this.bets.values()).sort(
-      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-    );
+  async getBets(userId: string): Promise<Bet[]> {
+    return Array.from(this.bets.values())
+      .filter((b) => b.userId === userId)
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
   }
 
   async getBet(id: string): Promise<Bet | undefined> {
     return this.bets.get(id);
   }
 
-  async createBet(insertBet: InsertBet): Promise<Bet> {
+  async createBet(userId: string, insertBet: InsertBet): Promise<Bet> {
     const game = await this.getGame(insertBet.gameId);
     if (!game) {
       throw new Error("Game not found");
     }
 
-    if (this.balance < insertBet.stake) {
+    const balance = this.balances.get(userId) ?? 0;
+    if (balance < insertBet.stake) {
       throw new Error("Insufficient balance");
     }
 
@@ -353,6 +383,7 @@ export class MemStorage implements IStorage {
     
     const bet: Bet = {
       id,
+      userId,
       gameId: insertBet.gameId,
       game,
       betType: insertBet.betType,
@@ -366,8 +397,8 @@ export class MemStorage implements IStorage {
     };
 
     this.bets.set(id, bet);
-    this.balance -= insertBet.stake;
-    this.pendingBets += insertBet.stake;
+    this.balances.set(userId, balance - insertBet.stake);
+    this.pendingBetsMap.set(userId, (this.pendingBetsMap.get(userId) ?? 0) + insertBet.stake);
     
     return bet;
   }
@@ -379,39 +410,39 @@ export class MemStorage implements IStorage {
     const updatedBet = { ...bet, status };
     this.bets.set(id, updatedBet);
 
-    // Update balance based on result
     if (bet.status === "pending") {
-      this.pendingBets -= bet.stake;
+      const userId = bet.userId;
+      this.pendingBetsMap.set(userId, (this.pendingBetsMap.get(userId) ?? 0) - bet.stake);
       if (status === "won") {
-        this.balance += bet.potentialPayout;
+        this.balances.set(userId, (this.balances.get(userId) ?? 0) + bet.potentialPayout);
       } else if (status === "push") {
-        this.balance += bet.stake;
+        this.balances.set(userId, (this.balances.get(userId) ?? 0) + bet.stake);
       }
     }
 
     return updatedBet;
   }
 
-  async getParlays(): Promise<Parlay[]> {
-    return Array.from(this.parlays.values()).sort(
-      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-    );
+  async getParlays(userId: string): Promise<Parlay[]> {
+    return Array.from(this.parlays.values())
+      .filter((p) => p.userId === userId)
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
   }
 
   async getParlay(id: string): Promise<Parlay | undefined> {
     return this.parlays.get(id);
   }
 
-  async createParlay(insertParlay: InsertParlay): Promise<Parlay> {
+  async createParlay(userId: string, insertParlay: InsertParlay): Promise<Parlay> {
     if (insertParlay.selections.length < 2) {
       throw new Error("Parlay must have at least 2 selections");
     }
 
-    if (this.balance < insertParlay.stake) {
+    const balance = this.balances.get(userId) ?? 0;
+    if (balance < insertParlay.stake) {
       throw new Error("Insufficient balance");
     }
 
-    // Fetch games for all selections
     const selections: BetSelection[] = await Promise.all(
       insertParlay.selections.map(async (sel) => {
         const game = await this.getGame(sel.gameId);
@@ -436,6 +467,7 @@ export class MemStorage implements IStorage {
 
     const parlay: Parlay = {
       id,
+      userId,
       selections,
       stake: insertParlay.stake,
       totalOdds,
@@ -445,8 +477,8 @@ export class MemStorage implements IStorage {
     };
 
     this.parlays.set(id, parlay);
-    this.balance -= insertParlay.stake;
-    this.pendingBets += insertParlay.stake;
+    this.balances.set(userId, balance - insertParlay.stake);
+    this.pendingBetsMap.set(userId, (this.pendingBetsMap.get(userId) ?? 0) + insertParlay.stake);
 
     return parlay;
   }
@@ -458,29 +490,29 @@ export class MemStorage implements IStorage {
     const updatedParlay = { ...parlay, status };
     this.parlays.set(id, updatedParlay);
 
-    // Update balance based on result
     if (parlay.status === "pending") {
-      this.pendingBets -= parlay.stake;
+      const userId = parlay.userId;
+      this.pendingBetsMap.set(userId, (this.pendingBetsMap.get(userId) ?? 0) - parlay.stake);
       if (status === "won") {
-        this.balance += parlay.potentialPayout;
+        this.balances.set(userId, (this.balances.get(userId) ?? 0) + parlay.potentialPayout);
       } else if (status === "push") {
-        this.balance += parlay.stake;
+        this.balances.set(userId, (this.balances.get(userId) ?? 0) + parlay.stake);
       }
     }
 
     return updatedParlay;
   }
 
-  async getBalance(): Promise<UserBalance> {
+  async getBalance(userId: string): Promise<UserBalance> {
     return {
-      balance: this.balance,
-      pendingBets: this.pendingBets,
+      balance: this.balances.get(userId) ?? 0,
+      pendingBets: this.pendingBetsMap.get(userId) ?? 0,
     };
   }
 
-  async updateBalance(amount: number): Promise<UserBalance> {
-    this.balance += amount;
-    return this.getBalance();
+  async updateBalance(userId: string, amount: number): Promise<UserBalance> {
+    this.balances.set(userId, (this.balances.get(userId) ?? 0) + amount);
+    return this.getBalance(userId);
   }
 }
 

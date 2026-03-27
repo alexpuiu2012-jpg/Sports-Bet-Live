@@ -59,6 +59,7 @@ export interface BetSelection {
 // Parlay interface
 export interface Parlay {
   id: string;
+  userId: string;
   selections: BetSelection[];
   stake: number;
   totalOdds: number;
@@ -70,6 +71,7 @@ export interface Parlay {
 // Single bet interface
 export interface Bet {
   id: string;
+  userId: string;
   gameId: string;
   game: Game;
   betType: BetType;
@@ -86,6 +88,13 @@ export interface Bet {
 export interface UserBalance {
   balance: number;
   pendingBets: number;
+}
+
+// User interface
+export interface User {
+  id: string;
+  username: string;
+  passwordHash: string;
 }
 
 // Insert schemas for validation
@@ -109,20 +118,17 @@ export const insertParlaySchema = z.object({
   stake: z.number().min(1),
 });
 
+export const registerSchema = z.object({
+  username: z.string().min(3).max(20).regex(/^[a-zA-Z0-9_]+$/, "Only letters, numbers and underscores"),
+  password: z.string().min(6),
+});
+
+export const loginSchema = z.object({
+  username: z.string().min(1),
+  password: z.string().min(1),
+});
+
 export type InsertBet = z.infer<typeof insertBetSchema>;
 export type InsertParlay = z.infer<typeof insertParlaySchema>;
-
-// Users table for basic user tracking
-export const users = pgTable("users", {
-  id: varchar("id").primaryKey(),
-  username: text("username").notNull().unique(),
-  password: text("password").notNull(),
-});
-
-export const insertUserSchema = createInsertSchema(users).pick({
-  username: true,
-  password: true,
-});
-
-export type InsertUser = z.infer<typeof insertUserSchema>;
-export type User = typeof users.$inferSelect;
+export type RegisterInput = z.infer<typeof registerSchema>;
+export type LoginInput = z.infer<typeof loginSchema>;

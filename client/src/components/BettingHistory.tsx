@@ -6,15 +6,20 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { formatOdds, formatCurrency, formatDate, formatTime } from "@/lib/betting";
 import { Clock, CheckCircle, XCircle, MinusCircle } from "lucide-react";
+import { useAuth } from "@/context/AuthContext";
 import type { Bet, Parlay, BetStatus } from "@shared/schema";
 
 export function BettingHistory() {
+  const { user } = useAuth();
+
   const { data: bets, isLoading: betsLoading } = useQuery<Bet[]>({
     queryKey: ["/api/bets"],
+    enabled: !!user,
   });
 
   const { data: parlays, isLoading: parlaysLoading } = useQuery<Parlay[]>({
     queryKey: ["/api/parlays"],
+    enabled: !!user,
   });
 
   const isLoading = betsLoading || parlaysLoading;

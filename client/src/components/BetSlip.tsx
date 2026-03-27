@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
+import { useLocation } from "wouter";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -8,8 +9,9 @@ import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { X, Trash2, Ticket, ChevronUp, ChevronDown } from "lucide-react";
+import { X, Trash2, Ticket, ChevronUp, ChevronDown, LogIn } from "lucide-react";
 import { useBetSlip } from "@/context/BetSlipContext";
+import { useAuth } from "@/context/AuthContext";
 import { formatOdds, calculatePayout, formatCurrency } from "@/lib/betting";
 import { cn } from "@/lib/utils";
 import { apiRequest, queryClient } from "@/lib/queryClient";
@@ -32,7 +34,9 @@ export function BetSlip() {
     closeBetSlip,
     openBetSlip,
   } = useBetSlip();
+  const { user } = useAuth();
   const { toast } = useToast();
+  const [, setLocation] = useLocation();
 
   const placeBetMutation = useMutation({
     mutationFn: async () => {
@@ -73,10 +77,10 @@ export function BetSlip() {
       queryClient.invalidateQueries({ queryKey: ["/api/parlays"] });
       queryClient.invalidateQueries({ queryKey: ["/api/balance"] });
     },
-    onError: () => {
+    onError: (err: any) => {
       toast({
         title: "Error",
-        description: "Failed to place bet. Please try again.",
+        description: err.message || "Failed to place bet. Please try again.",
         variant: "destructive",
       });
     },
@@ -224,19 +228,40 @@ export function BetSlip() {
           </div>
         </div>
 
-        <Button
-          className="w-full"
-          size="lg"
-          onClick={() => placeBetMutation.mutate()}
-          disabled={placeBetMutation.isPending || (isParlay && !isSameGameParlay && selections.length >= 2)}
-          data-testid="button-place-bet"
-        >
-          {placeBetMutation.isPending
-            ? "Placing Bet..."
-            : isParlay && selections.length >= 2 && isSameGameParlay
-            ? `Place Same-Game Parlay (${selections.length} legs)`
-            : `Place ${selections.length} Bet${selections.length > 1 ? "s" : ""}`}
-        </Button>
+        {user ? (
+          <Button
+            className="w-full"
+            size="lg"
+            onClick={() => placeBetMutation.mutate()}
+            disabled={
+              placeBetMutation.isPending ||
+              (isParlay && !isSameGameParlay && selections.length >= 2)
+            }
+            data-testid="button-place-bet"
+          >
+            {placeBetMutation.isPending
+              ? "Placing Bet..."
+              : isParlay && selections.length >= 2 && isSameGameParlay
+              ? `Place Same-Game Parlay (${selections.length} legs)`
+              : `Place ${selections.length} Bet${selections.length > 1 ? "s" : ""}`}
+          </Button>
+        ) : (
+          <div className="space-y-2">
+            <p className="text-xs text-muted-foreground text-center">
+              Sign in to place your bets
+            </p>
+            <Button
+              className="w-full"
+              size="lg"
+              variant="outline"
+              onClick={() => setLocation("/login")}
+              data-testid="button-login-to-bet"
+            >
+              <LogIn className="h-4 w-4 mr-2" />
+              Sign In to Bet
+            </Button>
+          </div>
+        )}
       </div>
     </Card>
   );

@@ -1,9 +1,18 @@
-import type { Express } from "express";
+import type { Express, Request, Response, NextFunction } from "express";
 import { createServer, type Server } from "http";
 import { WebSocketServer, WebSocket } from "ws";
 import { storage } from "./storage";
-import { insertBetSchema, insertParlaySchema } from "@shared/schema";
+import { insertBetSchema, insertParlaySchema, registerSchema, loginSchema } from "@shared/schema";
 import type { Sport, GameStatus, Game } from "@shared/schema";
+import { hashPassword, verifyPassword } from "./auth-utils";
+
+// Middleware to require authentication
+function requireAuth(req: Request, res: Response, next: NextFunction) {
+  if (!req.session.userId) {
+    return res.status(401).json({ error: "Unauthorized" });
+  }
+  next();
+}
 
 export async function registerRoutes(
   httpServer: Server,
@@ -41,7 +50,6 @@ export async function registerRoutes(
     const games = await storage.getGames(undefined, "live");
     
     for (const game of games) {
-      // Random small odds movement
       const shouldUpdate = Math.random() > 0.7;
       if (!shouldUpdate) continue;
 
@@ -52,7 +60,6 @@ export async function registerRoutes(
         awayMoneyline: Math.round(game.odds.awayMoneyline - oddsChange),
       };
 
-      // Occasionally update scores for live games
       const shouldUpdateScore = Math.random() > 0.85;
       let scoreUpdate = {};
       if (shouldUpdateScore) {
@@ -81,7 +88,75 @@ export async function registerRoutes(
     }
   }, 5000);
 
-  // Games endpoints
+  // ── Auth endpoints ──────────────────────────────────────────────
+
+  app.post("/api/auth/register", async (req, res) => {
+    try {
+      const parsed = registerSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ error: parsed.error.issues[0].message });
+      }
+
+      const { username, password } = parsed.data;
+      const existing = await storage.getUserByUsername(username);
+      if (existing) {
+        return res.status(409).json({ error: "Username already taken" });
+      }
+
+      const passwordHash = await hashPassword(password);
+      const user = await storage.createUser(username, passwordHash);
+
+      req.session.userId = user.id;
+      res.status(201).json({ id: user.id, username: user.username });
+    } catch (error: any) {
+      res.status(500).json({ error: error.message || "Registration failed" });
+    }
+  });
+
+  app.post("/api/auth/login", async (req, res) => {
+    try {
+      const parsed = loginSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ error: "Invalid credentials" });
+      }
+
+      const { username, password } = parsed.data;
+      const user = await storage.getUserByUsername(username);
+      if (!user) {
+        return res.status(401).json({ error: "Invalid username or password" });
+      }
+
+      const valid = await verifyPassword(password, user.passwordHash);
+      if (!valid) {
+        return res.status(401).json({ error: "Invalid username or password" });
+      }
+
+      req.session.userId = user.id;
+      res.json({ id: user.id, username: user.username });
+    } catch (error: any) {
+      res.status(500).json({ error: error.message || "Login failed" });
+    }
+  });
+
+  app.post("/api/auth/logout", (req, res) => {
+    req.session.destroy(() => {
+      res.json({ ok: true });
+    });
+  });
+
+  app.get("/api/auth/me", async (req, res) => {
+    if (!req.session.userId) {
+      return res.status(401).json({ error: "Not authenticated" });
+    }
+    const user = await storage.getUserById(req.session.userId);
+    if (!user) {
+      return res.status(401).json({ error: "User not found" });
+    }
+    res.json({ id: user.id, username: user.username });
+  });
+
+  // ── Games endpoints ─────────────────────────────────────────────
+
   app.get("/api/games", async (req, res) => {
     try {
       const sport = req.query.sport as Sport | undefined;
@@ -105,56 +180,59 @@ export async function registerRoutes(
     }
   });
 
-  // Bets endpoints
-  app.get("/api/bets", async (req, res) => {
+  // ── Bets endpoints (require auth) ───────────────────────────────
+
+  app.get("/api/bets", requireAuth, async (req, res) => {
     try {
-      const bets = await storage.getBets();
+      const bets = await storage.getBets(req.session.userId!);
       res.json(bets);
     } catch (error) {
       res.status(500).json({ error: "Failed to fetch bets" });
     }
   });
 
-  app.post("/api/bets", async (req, res) => {
+  app.post("/api/bets", requireAuth, async (req, res) => {
     try {
       const parsed = insertBetSchema.safeParse(req.body);
       if (!parsed.success) {
         return res.status(400).json({ error: parsed.error.message });
       }
-      const bet = await storage.createBet(parsed.data);
+      const bet = await storage.createBet(req.session.userId!, parsed.data);
       res.status(201).json(bet);
     } catch (error: any) {
       res.status(400).json({ error: error.message || "Failed to create bet" });
     }
   });
 
-  // Parlays endpoints
-  app.get("/api/parlays", async (req, res) => {
+  // ── Parlays endpoints (require auth) ────────────────────────────
+
+  app.get("/api/parlays", requireAuth, async (req, res) => {
     try {
-      const parlays = await storage.getParlays();
+      const parlays = await storage.getParlays(req.session.userId!);
       res.json(parlays);
     } catch (error) {
       res.status(500).json({ error: "Failed to fetch parlays" });
     }
   });
 
-  app.post("/api/parlays", async (req, res) => {
+  app.post("/api/parlays", requireAuth, async (req, res) => {
     try {
       const parsed = insertParlaySchema.safeParse(req.body);
       if (!parsed.success) {
         return res.status(400).json({ error: parsed.error.message });
       }
-      const parlay = await storage.createParlay(parsed.data);
+      const parlay = await storage.createParlay(req.session.userId!, parsed.data);
       res.status(201).json(parlay);
     } catch (error: any) {
       res.status(400).json({ error: error.message || "Failed to create parlay" });
     }
   });
 
-  // Balance endpoint
-  app.get("/api/balance", async (req, res) => {
+  // ── Balance endpoint (require auth) ─────────────────────────────
+
+  app.get("/api/balance", requireAuth, async (req, res) => {
     try {
-      const balance = await storage.getBalance();
+      const balance = await storage.getBalance(req.session.userId!);
       res.json(balance);
     } catch (error) {
       res.status(500).json({ error: "Failed to fetch balance" });
