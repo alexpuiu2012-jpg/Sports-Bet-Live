@@ -1,7 +1,7 @@
 import { ThemeToggle } from "./ThemeToggle";
 import { BalanceDisplay } from "./BalanceDisplay";
 import { Button } from "@/components/ui/button";
-import { Zap, History, Menu, LogOut, User, Ticket } from "lucide-react";
+import { Zap, History, LogOut, User, Ticket, Shield } from "lucide-react";
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { BettingHistory } from "./BettingHistory";
 import {
@@ -106,6 +106,15 @@ export function Header() {
                       <Ticket className="h-4 w-4 mr-2" />
                       My Bets
                     </DropdownMenuItem>
+                    {user.isAdmin && (
+                      <DropdownMenuItem
+                        onClick={() => setLocation("/admin")}
+                        data-testid="menu-admin"
+                      >
+                        <Shield className="h-4 w-4 mr-2" />
+                        Admin Panel
+                      </DropdownMenuItem>
+                    )}
                     <DropdownMenuSeparator />
                     <DropdownMenuItem
                       onClick={handleLogout}

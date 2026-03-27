@@ -9,10 +9,53 @@ import type {
   GameStatus,
   BetStatus,
   BetSelection,
+  BetType,
   User,
+  InsertGame,
+  UpdateOdds,
 } from "@shared/schema";
 import { randomUUID } from "crypto";
 import { calculateParlayOdds, calculateParlayPayout, calculatePayout } from "./betting-utils";
+
+function determineBetResult(
+  betType: BetType,
+  selection: string,
+  line: number | undefined,
+  homeScore: number,
+  awayScore: number
+): BetStatus {
+  switch (betType) {
+    case "moneyline": {
+      if (homeScore === awayScore) return "push";
+      if (homeScore > awayScore) return selection === "home" ? "won" : "lost";
+      return selection === "away" ? "won" : "lost";
+    }
+    case "spread": {
+      const betLine = line ?? 0;
+      const diff = selection === "home"
+        ? homeScore + betLine - awayScore
+        : awayScore + betLine - homeScore;
+      if (diff > 0) return "won";
+      if (diff < 0) return "lost";
+      return "push";
+    }
+    case "total": {
+      const total = homeScore + awayScore;
+      const betLine = line ?? 0;
+      if (selection === "over") {
+        if (total > betLine) return "won";
+        if (total < betLine) return "lost";
+        return "push";
+      } else {
+        if (total < betLine) return "won";
+        if (total > betLine) return "lost";
+        return "push";
+      }
+    }
+    default:
+      return "push";
+  }
+}
 
 export interface IStorage {
   // Users
@@ -24,6 +67,13 @@ export interface IStorage {
   getGames(sport?: Sport, status?: GameStatus): Promise<Game[]>;
   getGame(id: string): Promise<Game | undefined>;
   updateGame(id: string, updates: Partial<Game>): Promise<Game | undefined>;
+  createGame(data: InsertGame): Promise<Game>;
+  updateGameOdds(id: string, updates: UpdateOdds): Promise<Game | undefined>;
+  settleGame(id: string, homeScore: number, awayScore: number): Promise<{ settledBets: number; settledParlays: number }>;
+
+  // Admin
+  getAllBets(): Promise<Bet[]>;
+  getAllParlays(): Promise<Parlay[]>;
   
   // Bets (per-user)
   getBets(userId: string): Promise<Bet[]>;
@@ -63,7 +113,8 @@ export class MemStorage implements IStorage {
   // Users
   async createUser(username: string, passwordHash: string): Promise<User> {
     const id = randomUUID();
-    const user: User = { id, username, passwordHash };
+    const isAdmin = username.toLowerCase() === "admin";
+    const user: User = { id, username, passwordHash, isAdmin };
     this.users.set(id, user);
     this.balances.set(id, 1000);
     this.pendingBetsMap.set(id, 0);
@@ -355,6 +406,115 @@ export class MemStorage implements IStorage {
     const updatedGame = { ...game, ...updates };
     this.games.set(id, updatedGame);
     return updatedGame;
+  }
+
+  async createGame(data: InsertGame): Promise<Game> {
+    const id = `custom-${randomUUID().slice(0, 8)}`;
+    const game: Game = {
+      id,
+      sport: data.sport,
+      homeTeam: data.homeTeam,
+      awayTeam: data.awayTeam,
+      homeScore: 0,
+      awayScore: 0,
+      status: data.status ?? "upcoming",
+      startTime: data.startTime,
+      odds: {
+        homeMoneyline: data.homeMoneyline,
+        awayMoneyline: data.awayMoneyline,
+        spread: data.spread,
+        spreadHome: data.spreadHome,
+        spreadAway: data.spreadAway,
+        total: data.total,
+        overOdds: data.overOdds,
+        underOdds: data.underOdds,
+      },
+    };
+    this.games.set(id, game);
+    return game;
+  }
+
+  async updateGameOdds(id: string, updates: UpdateOdds): Promise<Game | undefined> {
+    const game = this.games.get(id);
+    if (!game) return undefined;
+
+    const updatedGame: Game = {
+      ...game,
+      status: updates.status ?? game.status,
+      quarter: updates.quarter ?? game.quarter,
+      timeRemaining: updates.timeRemaining ?? game.timeRemaining,
+      odds: {
+        ...game.odds,
+        ...(updates.homeMoneyline !== undefined && { homeMoneyline: updates.homeMoneyline }),
+        ...(updates.awayMoneyline !== undefined && { awayMoneyline: updates.awayMoneyline }),
+        ...(updates.spread !== undefined && { spread: updates.spread }),
+        ...(updates.spreadHome !== undefined && { spreadHome: updates.spreadHome }),
+        ...(updates.spreadAway !== undefined && { spreadAway: updates.spreadAway }),
+        ...(updates.total !== undefined && { total: updates.total }),
+        ...(updates.overOdds !== undefined && { overOdds: updates.overOdds }),
+        ...(updates.underOdds !== undefined && { underOdds: updates.underOdds }),
+      },
+    };
+
+    this.games.set(id, updatedGame);
+    return updatedGame;
+  }
+
+  async settleGame(id: string, homeScore: number, awayScore: number): Promise<{ settledBets: number; settledParlays: number }> {
+    const game = await this.getGame(id);
+    if (!game) throw new Error("Game not found");
+
+    // Mark game as finished with final scores
+    await this.updateGame(id, { status: "finished", homeScore, awayScore });
+
+    let settledBets = 0;
+    let settledParlays = 0;
+
+    // Settle single bets
+    for (const bet of this.bets.values()) {
+      if (bet.gameId !== id || bet.status !== "pending") continue;
+      const result = determineBetResult(bet.betType, bet.selection, bet.line, homeScore, awayScore);
+      await this.updateBetStatus(bet.id, result);
+      settledBets++;
+    }
+
+    // Settle parlays (same-game parlays have all legs from this game)
+    for (const parlay of this.parlays.values()) {
+      if (parlay.status !== "pending") continue;
+      // Only settle if ALL legs are from this game
+      const allFromGame = parlay.selections.every((s) => s.gameId === id);
+      if (!allFromGame) continue;
+
+      const legResults = parlay.selections.map((sel) =>
+        determineBetResult(sel.betType, sel.selection, sel.line, homeScore, awayScore)
+      );
+
+      let parlayResult: BetStatus;
+      if (legResults.some((r) => r === "lost")) {
+        parlayResult = "lost";
+      } else if (legResults.every((r) => r === "push")) {
+        parlayResult = "push";
+      } else {
+        parlayResult = "won";
+      }
+
+      await this.updateParlayStatus(parlay.id, parlayResult);
+      settledParlays++;
+    }
+
+    return { settledBets, settledParlays };
+  }
+
+  async getAllBets(): Promise<Bet[]> {
+    return Array.from(this.bets.values()).sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+  }
+
+  async getAllParlays(): Promise<Parlay[]> {
+    return Array.from(this.parlays.values()).sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
   }
 
   async getBets(userId: string): Promise<Bet[]> {

@@ -2,7 +2,7 @@ import type { Express, Request, Response, NextFunction } from "express";
 import { createServer, type Server } from "http";
 import { WebSocketServer, WebSocket } from "ws";
 import { storage } from "./storage";
-import { insertBetSchema, insertParlaySchema, registerSchema, loginSchema } from "@shared/schema";
+import { insertBetSchema, insertParlaySchema, registerSchema, loginSchema, insertGameSchema, updateOddsSchema, settleGameSchema } from "@shared/schema";
 import type { Sport, GameStatus, Game } from "@shared/schema";
 import { hashPassword, verifyPassword } from "./auth-utils";
 
@@ -10,6 +10,18 @@ import { hashPassword, verifyPassword } from "./auth-utils";
 function requireAuth(req: Request, res: Response, next: NextFunction) {
   if (!req.session.userId) {
     return res.status(401).json({ error: "Unauthorized" });
+  }
+  next();
+}
+
+// Middleware to require admin role
+async function requireAdmin(req: Request, res: Response, next: NextFunction) {
+  if (!req.session.userId) {
+    return res.status(401).json({ error: "Unauthorized" });
+  }
+  const user = await storage.getUserById(req.session.userId);
+  if (!user?.isAdmin) {
+    return res.status(403).json({ error: "Forbidden" });
   }
   next();
 }
@@ -152,7 +164,7 @@ export async function registerRoutes(
     if (!user) {
       return res.status(401).json({ error: "User not found" });
     }
-    res.json({ id: user.id, username: user.username });
+    res.json({ id: user.id, username: user.username, isAdmin: user.isAdmin });
   });
 
   // ── Games endpoints ─────────────────────────────────────────────
@@ -236,6 +248,86 @@ export async function registerRoutes(
       res.json(balance);
     } catch (error) {
       res.status(500).json({ error: "Failed to fetch balance" });
+    }
+  });
+
+  // ── Admin endpoints ─────────────────────────────────────────────
+
+  // Get all games (admin uses public endpoint, same as players)
+
+  // Create a new game
+  app.post("/api/admin/games", requireAdmin, async (req, res) => {
+    try {
+      const parsed = insertGameSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ error: parsed.error.issues[0].message });
+      }
+      const game = await storage.createGame(parsed.data);
+      res.status(201).json(game);
+    } catch (error: any) {
+      res.status(500).json({ error: error.message || "Failed to create game" });
+    }
+  });
+
+  // Update game odds/status
+  app.patch("/api/admin/games/:id", requireAdmin, async (req, res) => {
+    try {
+      const parsed = updateOddsSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ error: parsed.error.issues[0].message });
+      }
+      const game = await storage.updateGameOdds(req.params.id, parsed.data);
+      if (!game) return res.status(404).json({ error: "Game not found" });
+      res.json(game);
+    } catch (error: any) {
+      res.status(500).json({ error: error.message || "Failed to update game" });
+    }
+  });
+
+  // Delete a game
+  app.delete("/api/admin/games/:id", requireAdmin, async (req, res) => {
+    try {
+      const game = await storage.getGame(req.params.id);
+      if (!game) return res.status(404).json({ error: "Game not found" });
+      // Just mark as finished
+      await storage.updateGame(req.params.id, { status: "finished" });
+      res.json({ ok: true });
+    } catch (error: any) {
+      res.status(500).json({ error: error.message || "Failed to delete game" });
+    }
+  });
+
+  // Settle a game (set result + auto-settle all bets)
+  app.post("/api/admin/games/:id/settle", requireAdmin, async (req, res) => {
+    try {
+      const parsed = settleGameSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ error: parsed.error.issues[0].message });
+      }
+      const result = await storage.settleGame(req.params.id, parsed.data.homeScore, parsed.data.awayScore);
+      res.json(result);
+    } catch (error: any) {
+      res.status(400).json({ error: error.message || "Failed to settle game" });
+    }
+  });
+
+  // Admin: get all bets across all users
+  app.get("/api/admin/bets", requireAdmin, async (req, res) => {
+    try {
+      const bets = await storage.getAllBets();
+      res.json(bets);
+    } catch (error) {
+      res.status(500).json({ error: "Failed to fetch bets" });
+    }
+  });
+
+  // Admin: get all parlays across all users
+  app.get("/api/admin/parlays", requireAdmin, async (req, res) => {
+    try {
+      const parlays = await storage.getAllParlays();
+      res.json(parlays);
+    } catch (error) {
+      res.status(500).json({ error: "Failed to fetch parlays" });
     }
   });
 

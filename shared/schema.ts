@@ -95,6 +95,7 @@ export interface User {
   id: string;
   username: string;
   passwordHash: string;
+  isAdmin: boolean;
 }
 
 // Insert schemas for validation
@@ -117,6 +118,45 @@ export const insertParlaySchema = z.object({
   })),
   stake: z.number().min(1),
 });
+
+export const insertGameSchema = z.object({
+  sport: z.enum(["nfl", "nba", "mlb", "soccer"]),
+  homeTeam: z.string().min(2),
+  awayTeam: z.string().min(2),
+  startTime: z.string(),
+  status: z.enum(["upcoming", "live", "finished"]).default("upcoming"),
+  homeMoneyline: z.number(),
+  awayMoneyline: z.number(),
+  spread: z.number(),
+  spreadHome: z.number(),
+  spreadAway: z.number(),
+  total: z.number(),
+  overOdds: z.number(),
+  underOdds: z.number(),
+});
+
+export const updateOddsSchema = z.object({
+  homeMoneyline: z.number().optional(),
+  awayMoneyline: z.number().optional(),
+  spread: z.number().optional(),
+  spreadHome: z.number().optional(),
+  spreadAway: z.number().optional(),
+  total: z.number().optional(),
+  overOdds: z.number().optional(),
+  underOdds: z.number().optional(),
+  status: z.enum(["upcoming", "live", "finished"]).optional(),
+  quarter: z.string().optional(),
+  timeRemaining: z.string().optional(),
+});
+
+export const settleGameSchema = z.object({
+  homeScore: z.number().min(0),
+  awayScore: z.number().min(0),
+});
+
+export type InsertGame = z.infer<typeof insertGameSchema>;
+export type UpdateOdds = z.infer<typeof updateOddsSchema>;
+export type SettleGame = z.infer<typeof settleGameSchema>;
 
 export const registerSchema = z.object({
   username: z.string().min(3).max(20).regex(/^[a-zA-Z0-9_]+$/, "Only letters, numbers and underscores"),

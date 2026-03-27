@@ -4,6 +4,7 @@ import { queryClient } from "@/lib/queryClient";
 interface AuthUser {
   id: string;
   username: string;
+  isAdmin: boolean;
 }
 
 interface AuthContextType {

@@ -11,6 +11,7 @@ import { useWebSocket } from "@/hooks/use-websocket";
 import Home from "@/pages/Home";
 import Login from "@/pages/Login";
 import MyBets from "@/pages/MyBets";
+import Admin from "@/pages/Admin";
 import NotFound from "@/pages/not-found";
 
 function ProtectedRoute({ component: Component }: { component: React.ComponentType }) {
@@ -34,6 +35,9 @@ function Router() {
       <Route path="/login" component={Login} />
       <Route path="/my-bets">
         <ProtectedRoute component={MyBets} />
+      </Route>
+      <Route path="/admin">
+        <ProtectedRoute component={Admin} />
       </Route>
       <Route component={NotFound} />
     </Switch>
